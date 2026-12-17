@@ -1,7 +1,7 @@
-name: Practice screenshots
+name: Practice Docker and monitoring screenshots retry
 on:
   push:
-    branches: [devops-screenshot-evidence]
+    branches: [devops-screenshot-docker-retry]
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,9 +29,9 @@ jobs:
           docker network ls | tee screenshots/lab1-network.txt
           curl -fsS http://127.0.0.1/health | tee screenshots/lab1-health.json
           python scripts/capture-evidence.py create http://127.0.0.1 lab1-taskflow-working
-          docker compose rm -sf postgres
-          docker compose up -d --wait postgres
-          docker compose restart backend
+          docker compose down
+          docker compose up -d --wait
+          docker compose exec -T postgres psql -U taskflow_user -d taskflow -c 'SELECT title FROM tasks;' | tee screenshots/lab1-persisted-database-task.txt
           curl -fsS --retry 30 --retry-all-errors --retry-delay 1 http://127.0.0.1/health
           python scripts/capture-evidence.py persist http://127.0.0.1 lab1-persist-after-postgres-recreate
       - name: Capture image-based deployment
@@ -71,122 +71,5 @@ jobs:
         if: always()
         with:
           name: docker-and-monitoring-screenshots
-          path: screenshots/
-          retention-days: 30
-  k8s-helm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-helm@v4
-      - name: Install screenshot browser
-        run: |
-          python3 -m venv /tmp/evidence-browser
-          /tmp/evidence-browser/bin/pip install playwright
-          /tmp/evidence-browser/bin/python -m playwright install --with-deps chromium
-          echo "/tmp/evidence-browser/bin" >> "$GITHUB_PATH"
-          mkdir -p screenshots
-      - name: Capture Kubernetes deployment
-        run: |
-          bash scripts/setup-env.sh
-          bash scripts/publish-images.sh
-          bash scripts/k8s-lab.sh 2>&1 | tee screenshots/lab4-kubernetes.log
-          kubectl get nodes,pods,svc,deploy -o wide | tee screenshots/lab4-resources.txt
-          kubectl port-forward svc/ssed-frontend-svc 8081:80 > /tmp/port-forward.log 2>&1 &
-          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1:8081/health
-          python scripts/capture-evidence.py login http://127.0.0.1:8081 lab4-kubernetes-taskflow
-      - name: Capture Helm releases before and after upgrade and rollback
-        run: |
-          helm lint --strict ./helm/ssed-makeup | tee screenshots/lab5-lint.txt
-          docker build --build-arg APP_VERSION=2.0.0 -t localhost:5000/ssed-frontend:2.0.0 frontend
-          kind load docker-image --name ssed localhost:5000/ssed-frontend:2.0.0
-          helm install ssed-release ./helm/ssed-makeup -n ssed-evidence --create-namespace --wait --timeout 180s
-          capture() {
-            kubectl -n ssed-evidence port-forward svc/ssed-frontend-svc 8083:80 > /tmp/helm-pf.log 2>&1 &
-            pid=$!
-            curl -fsS --retry 25 --retry-all-errors --retry-delay 1 http://127.0.0.1:8083/health
-            python scripts/capture-evidence.py login http://127.0.0.1:8083 "$1"
-            kill "$pid" || true
-            wait "$pid" || true
-            helm history ssed-release -n ssed-evidence | tee "screenshots/$1-history.txt"
-          }
-          capture lab5-helm-v1
-          helm upgrade ssed-release ./helm/ssed-makeup -n ssed-evidence --set image.tag=2.0.0 --atomic --timeout 180s
-          kubectl rollout status -n ssed-evidence deploy/ssed-frontend --timeout=180s
-          capture lab5-helm-v2
-          helm rollback ssed-release 1 -n ssed-evidence --wait --timeout 180s
-          kubectl rollout status -n ssed-evidence deploy/ssed-frontend --timeout=180s
-          capture lab5-helm-rollback-v1
-          helm uninstall ssed-release -n ssed-evidence | tee screenshots/lab5-uninstall.txt
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: kubernetes-and-helm-screenshots
-          path: screenshots/
-          retention-days: 30
-  separate-vm:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install screenshot browser
-        run: |
-          python3 -m venv /tmp/evidence-browser
-          /tmp/evidence-browser/bin/pip install playwright
-          /tmp/evidence-browser/bin/python -m playwright install --with-deps chromium
-          echo "/tmp/evidence-browser/bin" >> "$GITHUB_PATH"
-          mkdir -p screenshots
-      - name: Check virtualization and launch distinct Ubuntu VM
-        run: |
-          mkdir -p evidence
-          test -e /dev/kvm || { echo 'No KVM device on hosted runner; separate VM cannot be validated here.' | tee evidence/vm-blocker.txt; exit 1; }
-          command -v snap
-          sudo timeout 300 snap install multipass
-          # Snap installation may return before the daemon creates its TLS certificate.
-          sudo snap start multipass
-          ready=false
-          for attempt in {1..30}; do
-            if sudo multipass version; then ready=true; break; fi
-            if [[ "$attempt" == 10 ]]; then sudo snap restart multipass || true; fi
-            sleep 4
-          done
-          if [[ "$ready" != true ]]; then
-            sudo snap services multipass | tee evidence/multipass-services.txt
-            sudo journalctl -u snap.multipass.multipassd.service -n 100 --no-pager | tee evidence/multipass-daemon.log
-            exit 1
-          fi
-          sudo timeout 360 multipass launch 24.04 --name ssed-vm --cpus 2 --memory 3G --disk 12G
-          sudo multipass list | tee evidence/vm-list.txt
-      - name: Publish and deploy from host registry to VM
-        run: |
-          HOST_IP=$(sudo multipass exec ssed-vm -- ip -4 route show default | awk 'NR==1 {print $3}')
-          test -n "$HOST_IP"
-          ip -4 addr show | grep -F "$HOST_IP/"
-          docker run -d --name local-registry -p 127.0.0.1:5000:5000 -p "$HOST_IP:5000:5000" -v ssed-registry-data:/var/lib/registry registry:2
-          bash scripts/publish-images.sh 2>&1 | tee evidence/publish.log
-          multipass() { sudo /snap/bin/multipass "$@"; }
-          export -f multipass
-          HOST_IP="$HOST_IP" bash scripts/deploy-vm.sh 2>&1 | tee evidence/vm-deploy.log
-      - name: Run all five official Lab 2 verifier tests
-        run: |
-          VM_IP=$(sudo multipass info ssed-vm --format json | jq -r '.info["ssed-vm"].ipv4[0]')
-          cp verify.env verify.local.env
-          printf '\nVM_PUBLIC_IP="%s"\nVM_SSH_USER="ubuntu"\nVM_SSH_KEY="%s"\n' "$VM_IP" "$HOME/.ssh/ssed_lab_ed25519" >> verify.local.env
-          sudo multipass exec ssed-vm -- sudo ufw status | tee evidence/vm-firewall.txt
-          sudo multipass exec ssed-vm -- sudo docker ps | tee evidence/vm-containers.txt
-          bash verify.sh -c verify.local.env --suite lab2 --strict -v --json evidence/lab2-vm.json --junit evidence/lab2-vm.xml | tee evidence/lab2-vm.log
-      - name: Capture TaskFlow running on the distinct Ubuntu VM
-        run: |
-          VM_IP=$(sudo multipass info ssed-vm --format json | jq -r '.info["ssed-vm"].ipv4[0]')
-          python scripts/capture-evidence.py login "http://$VM_IP" lab2-separate-vm-taskflow
-          cp evidence/vm-list.txt evidence/vm-firewall.txt evidence/vm-containers.txt evidence/lab2-vm.json screenshots/
-      - name: VM cleanup
-        if: always()
-        run: |
-          if command -v multipass >/dev/null; then sudo multipass delete ssed-vm --purge || true; fi
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: separate-vm-screenshots
           path: screenshots/
           retention-days: 30
