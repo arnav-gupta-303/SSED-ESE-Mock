@@ -1,0 +1,10 @@
+replicaCount: 3
+image:
+  repository: localhost:5000/ssed-frontend
+  tag: "1.0.0"
+backend:
+  repository: localhost:5000/ssed-backend
+  tag: "1.0.0"
+service:
+  type: ClusterIP
+  port: 80
