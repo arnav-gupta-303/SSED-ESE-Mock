@@ -17,7 +17,19 @@ jobs:
           test -e /dev/kvm || { echo 'No KVM device on hosted runner; separate VM cannot be validated here.' | tee evidence/vm-blocker.txt; exit 1; }
           command -v snap
           sudo timeout 300 snap install multipass
-          timeout 60 multipass version
+          # Snap installation may return before the daemon creates its TLS certificate.
+          sudo snap start multipass
+          ready=false
+          for attempt in {1..30}; do
+            if multipass version; then ready=true; break; fi
+            if [[ "$attempt" == 10 ]]; then sudo snap restart multipass || true; fi
+            sleep 4
+          done
+          if [[ "$ready" != true ]]; then
+            sudo snap services multipass | tee evidence/multipass-services.txt
+            sudo journalctl -u snap.multipass.multipassd.service -n 100 --no-pager | tee evidence/multipass-daemon.log
+            exit 1
+          fi
           timeout 360 multipass launch 24.04 --name ssed-vm --cpus 2 --memory 3G --disk 12G
           multipass list | tee evidence/vm-list.txt
       - name: Publish and deploy from host registry to VM
