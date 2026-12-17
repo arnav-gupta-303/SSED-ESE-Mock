@@ -21,7 +21,7 @@ jobs:
           sudo snap start multipass
           ready=false
           for attempt in {1..30}; do
-            if multipass version; then ready=true; break; fi
+            if sudo multipass version; then ready=true; break; fi
             if [[ "$attempt" == 10 ]]; then sudo snap restart multipass || true; fi
             sleep 4
           done
@@ -30,28 +30,30 @@ jobs:
             sudo journalctl -u snap.multipass.multipassd.service -n 100 --no-pager | tee evidence/multipass-daemon.log
             exit 1
           fi
-          timeout 360 multipass launch 24.04 --name ssed-vm --cpus 2 --memory 3G --disk 12G
-          multipass list | tee evidence/vm-list.txt
+          sudo timeout 360 multipass launch 24.04 --name ssed-vm --cpus 2 --memory 3G --disk 12G
+          sudo multipass list | tee evidence/vm-list.txt
       - name: Publish and deploy from host registry to VM
         run: |
-          HOST_IP=$(multipass exec ssed-vm -- ip -4 route show default | awk 'NR==1 {print $3}')
+          HOST_IP=$(sudo multipass exec ssed-vm -- ip -4 route show default | awk 'NR==1 {print $3}')
           test -n "$HOST_IP"
           ip -4 addr show | grep -F "$HOST_IP/"
           docker run -d --name local-registry -p 127.0.0.1:5000:5000 -p "$HOST_IP:5000:5000" -v ssed-registry-data:/var/lib/registry registry:2
           bash scripts/publish-images.sh 2>&1 | tee evidence/publish.log
+          multipass() { sudo /snap/bin/multipass "$@"; }
+          export -f multipass
           HOST_IP="$HOST_IP" bash scripts/deploy-vm.sh 2>&1 | tee evidence/vm-deploy.log
       - name: Run all five official Lab 2 verifier tests
         run: |
-          VM_IP=$(multipass info ssed-vm --format json | jq -r '.info["ssed-vm"].ipv4[0]')
+          VM_IP=$(sudo multipass info ssed-vm --format json | jq -r '.info["ssed-vm"].ipv4[0]')
           cp verify.env verify.local.env
           printf '\nVM_PUBLIC_IP="%s"\nVM_SSH_USER="ubuntu"\nVM_SSH_KEY="%s"\n' "$VM_IP" "$HOME/.ssh/ssed_lab_ed25519" >> verify.local.env
-          multipass exec ssed-vm -- sudo ufw status | tee evidence/vm-firewall.txt
-          multipass exec ssed-vm -- sudo docker ps | tee evidence/vm-containers.txt
+          sudo multipass exec ssed-vm -- sudo ufw status | tee evidence/vm-firewall.txt
+          sudo multipass exec ssed-vm -- sudo docker ps | tee evidence/vm-containers.txt
           bash verify.sh -c verify.local.env --suite lab2 --strict -v --json evidence/lab2-vm.json --junit evidence/lab2-vm.xml | tee evidence/lab2-vm.log
       - name: VM cleanup
         if: always()
         run: |
-          if command -v multipass >/dev/null; then multipass delete ssed-vm --purge || true; fi
+          if command -v multipass >/dev/null; then sudo multipass delete ssed-vm --purge || true; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
