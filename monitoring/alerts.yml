@@ -1,0 +1,24 @@
+groups:
+  - name: taskflow
+    rules:
+      - alert: TaskFlowHighLatency
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[1m]))) > 0.5
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "TaskFlow p95 latency exceeds 500 ms"
+      - alert: TaskFlowBackendDown
+        expr: up{job="taskflow"} == 0
+        for: 10s
+        labels:
+          severity: critical
+        annotations:
+          summary: "TaskFlow backend is not responding to Prometheus"
+      - alert: TaskFlowHighErrorRate
+        expr: (sum(rate(http_requests_total{status=~"5.."}[1m])) or vector(0)) / clamp_min(sum(rate(http_requests_total[1m])), 0.0001) > 0.05
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: "TaskFlow HTTP 5xx rate exceeds five percent"
