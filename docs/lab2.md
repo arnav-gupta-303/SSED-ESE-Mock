@@ -14,3 +14,5 @@ The local registry has no authentication or TLS; never expose it on a public net
 
 ## Written answer
 Build each Docker image, tag it with the registry/repository and immutable version, push it to the registry, configure the VM's Docker engine to reach the registry, pull the tags, provide environment variables and database initialization, start the application with Docker Compose, and verify connectivity, health and restricted ports. Evidence should include the registry manifest, VM IP, firewall status, SSH docker ps, and verifier result.
+
+The separate CI VM workflow is in the devops-vm-practice branch, which can be run independently of the other labs. Its host and guest are distinct Ubuntu instances. The primary practice workflow will only verify registry/image deployment on the host; do not count skipped VM tests as passes.
