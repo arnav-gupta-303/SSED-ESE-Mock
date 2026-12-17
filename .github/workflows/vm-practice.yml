@@ -1,0 +1,48 @@
+name: Lab 2 separate VM verification
+on:
+  push:
+    branches: [devops-vm-practice]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check virtualization and launch distinct Ubuntu VM
+        run: |
+          mkdir -p evidence
+          test -e /dev/kvm || { echo 'No KVM device on hosted runner; separate VM cannot be validated here.' | tee evidence/vm-blocker.txt; exit 1; }
+          command -v snap
+          sudo timeout 300 snap install multipass
+          timeout 60 multipass version
+          timeout 360 multipass launch 24.04 --name ssed-vm --cpus 2 --memory 3G --disk 12G
+          multipass list | tee evidence/vm-list.txt
+      - name: Publish and deploy from host registry to VM
+        run: |
+          HOST_IP=$(multipass exec ssed-vm -- ip -4 route show default | awk 'NR==1 {print $3}')
+          test -n "$HOST_IP"
+          ip -4 addr show | grep -F "$HOST_IP/"
+          docker run -d --name local-registry -p 127.0.0.1:5000:5000 -p "$HOST_IP:5000:5000" -v ssed-registry-data:/var/lib/registry registry:2
+          bash scripts/publish-images.sh 2>&1 | tee evidence/publish.log
+          HOST_IP="$HOST_IP" bash scripts/deploy-vm.sh 2>&1 | tee evidence/vm-deploy.log
+      - name: Run all five official Lab 2 verifier tests
+        run: |
+          VM_IP=$(multipass info ssed-vm --format json | jq -r '.info["ssed-vm"].ipv4[0]')
+          cp verify.env verify.local.env
+          printf '\nVM_PUBLIC_IP="%s"\nVM_SSH_USER="ubuntu"\nVM_SSH_KEY="%s"\n' "$VM_IP" "$HOME/.ssh/ssed_lab_ed25519" >> verify.local.env
+          multipass exec ssed-vm -- sudo ufw status | tee evidence/vm-firewall.txt
+          multipass exec ssed-vm -- sudo docker ps | tee evidence/vm-containers.txt
+          bash verify.sh -c verify.local.env --suite lab2 --strict -v --json evidence/lab2-vm.json --junit evidence/lab2-vm.xml | tee evidence/lab2-vm.log
+      - name: VM cleanup
+        if: always()
+        run: |
+          if command -v multipass >/dev/null; then multipass delete ssed-vm --purge || true; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: separate-vm-evidence
+          path: evidence/
+          retention-days: 7
