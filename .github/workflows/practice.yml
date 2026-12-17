@@ -1,0 +1,94 @@
+name: TaskFlow practice verification
+on:
+  push:
+    branches: [devops-practice]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: taskflow-practice-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare tools and generated local secrets
+        run: |
+          mkdir -p evidence
+          docker version
+          docker compose version
+          jq --version
+          bash scripts/setup-env.sh
+      - name: Lab 1 - Build, compose, reverse proxy
+        run: |
+          docker compose up -d --build --wait
+          docker compose ps | tee evidence/lab1-compose.txt
+          docker compose exec -T frontend nginx -t 2>&1 | tee evidence/lab1-nginx.txt
+          docker compose exec -T frontend nginx -s reload
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1/health
+          bash verify.sh -c verify.env --suite lab1 --strict -v --json evidence/lab1.json --junit evidence/lab1.xml | tee evidence/lab1.log
+      - name: Lab 2 - Publish to local registry and audit
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/publish-images.sh 2>&1 | tee evidence/lab2-publish.log
+          # VM tests require a separate real Ubuntu VM; the runner cannot stand in for it.
+          bash verify.sh -c verify.env --suite lab2 --strict -v --json evidence/lab2.json --junit evidence/lab2.xml | tee evidence/lab2.log
+          # Prove that Compose can deploy the registry images without source builds.
+          docker compose down
+          docker compose -f docker-compose.deploy.yml pull
+          docker compose -f docker-compose.deploy.yml up -d --wait
+          curl -fsS --retry 20 --retry-all-errors --retry-delay 1 http://127.0.0.1/health | tee evidence/lab2-image-deployment.txt
+          docker compose -f docker-compose.deploy.yml down
+          docker compose up -d --wait
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+      - name: Lab 3 - Apply, drift test, change and destroy
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/terraform-lab.sh 2>&1 | tee evidence/lab3.log
+          cp report.json evidence/lab3.json
+          cp terraform/destroy.log evidence/lab3-destroy.log
+      - name: Prepare Kind and kubectl
+        if: ${{ !cancelled() }}
+        run: |
+          command -v kind || { curl -fsSLo /tmp/kind https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64; sudo install /tmp/kind /usr/local/bin/kind; }
+          command -v kubectl
+          kind version
+      - name: Lab 4 - Kubernetes and self-healing
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/k8s-lab.sh 2>&1 | tee evidence/lab4.log
+          cp report.json evidence/lab4.json
+      - uses: azure/setup-helm@v4
+        with:
+          version: "v3.17.3"
+      - name: Lab 5 - Helm lint and complete lifecycle
+        if: ${{ !cancelled() }}
+        run: |
+          bash scripts/helm-lab.sh 2>&1 | tee evidence/lab5.log
+          cp report.json evidence/lab5.json
+      - name: Lab 6 - Monitoring and real downtime alert
+        if: ${{ !cancelled() }}
+        run: |
+          kind delete cluster --name ssed || true
+          bash scripts/monitoring-lab.sh 2>&1 | tee evidence/lab6.log
+          cp report.json evidence/lab6.json
+      - name: Gather service diagnostics
+        if: always()
+        run: |
+          docker compose -f docker-compose.yml -f monitoring/compose.yml ps > evidence/final-compose.txt || true
+          # Do not export .env, Secrets, raw Docker inspect or Terraform state.
+          docker compose -f docker-compose.yml -f monitoring/compose.yml down --remove-orphans || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lab-verification-evidence
+          path: evidence/
+          retention-days: 7
