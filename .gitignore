@@ -7,3 +7,7 @@ dist/
 crash.log
 report.json
 junit.xml
+verify.local.env
+*.tfvars
+*.tfplan
+terraform/destroy.log
